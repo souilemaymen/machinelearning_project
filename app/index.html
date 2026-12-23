@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AutoPrix</title>
+<style>
+:root{--bg:#e9eef0;--card:#fff;--ink:#14262e;--accent:#0b6b63;--plate:#f5c518;--line:#b8c6cc;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0f1b20;--card:#182a31;--ink:#e6eef0;--accent:#3fb5a8;--line:#35505a;color-scheme:dark}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{max-width:62rem;margin:auto;padding:2rem 1rem;display:grid;gap:1.5rem;grid-template-columns:repeat(auto-fit,minmax(19rem,1fr));align-items:start}
+header{grid-column:1/-1}
+h1{margin:0;font-size:2.2rem;line-height:1.15}
+section{background:var(--card);border-radius:14px;padding:1.5rem}
+form{display:grid;grid-template-columns:1fr 1fr;gap:.9rem}
+label{display:grid;gap:.25rem;min-width:0}
+input,select,button{font:inherit;width:100%;padding:.65rem;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
+button{cursor:pointer}
+.go{grid-column:1/-1;background:var(--accent);color:var(--card);border:0;font-weight:700}
+.tabs{display:flex;gap:.4rem;margin-bottom:1.2rem}
+.tabs button[aria-pressed=true]{background:var(--ink);color:var(--card)}
+.plate{background:var(--plate);color:#14262e;border:4px solid #14262e;border-radius:10px;text-align:center;font-size:2.4rem;font-weight:800;padding:.8rem}
+li{display:flex;justify-content:space-between;gap:1rem;padding:.5rem 0;border-bottom:1px solid var(--line)}
+ul{list-style:none;padding:0}
+small{opacity:.75}
+a{color:var(--accent)}
+</style>
+</head>
+<body>
+<main>
+<header><h1>Combien vaut cette voiture ?</h1></header>
+<section>
+<form id="f">
+<label>Marque <select name="manufacturer" required></select></label>
+<label>Modèle <input name="model" list="models" required></label><datalist id="models"></datalist>
+<label>Année <input name="year" type="number" min="1990" max="2027" required></label>
+<label>Kilométrage <input name="km" type="number" min="200" max="640000" required></label>
+<label>Carburant <select name="fuel"><option value="gas">Essence</option><option value="diesel">Diesel</option><option value="hybrid">Hybride</option><option value="electric">Électrique</option></select></label>
+<label>Boîte <select name="transmission"><option value="automatic">Automatique</option><option value="manual">Manuelle</option></select></label>
+<button class="go">Estimer le prix</button>
+</form>
+</section>
+<section>
+<div class="tabs"><button data-c="TND">TND</button><button data-c="EUR">EUR</button><button data-c="USD">USD</button></div>
+<div class="plate" id="price" aria-live="polite">—</div>
+<p id="range">Remplissez le formulaire pour obtenir une estimation.</p>
+<ul id="history"></ul>
+<small id="info"></small><br>
+</section>
+</main>
+<script>
+const $=id=>document.getElementById(id), f=$('f'), tabs=document.querySelectorAll('[data-c]');
+let catalog={}, rates={USD:1}, cur='TND', list=[];
+try{cur=localStorage.getItem('cur')||'TND'}catch(e){}
+
+const money=usd=>new Intl.NumberFormat('fr-TN',{style:'currency',currency:cur,maximumFractionDigits:0}).format(usd*rates[cur]);
+
+function render(){
+  if(!rates[cur]) cur='USD';
+  tabs.forEach(b=>{b.disabled=!rates[b.dataset.c];b.setAttribute('aria-pressed',b.dataset.c===cur)});
+  $('info').textContent=rates.date?`Taux indicatifs du ${rates.date}`:'Taux de change indisponibles : prix en dollars.';
+  if(!list.length) return;
+  const e=list[0];
+  $('price').textContent=money(e.price);
+  $('range').textContent=`Fourchette indicative : ${money(Math.max(0,e.price-e.err))} à ${money(e.price+e.err)}. Estimation n° ${e.id}.`;
+  $('history').replaceChildren(...list.map(x=>{
+    const li=document.createElement('li'), a=document.createElement('span'), b=document.createElement('strong');
+    a.textContent=x.label; b.textContent=money(x.price); li.append(a,b); return li;
+  }));
+}
+tabs.forEach(b=>b.onclick=()=>{cur=b.dataset.c;try{localStorage.setItem('cur',cur)}catch(e){}render()});
+
+const models=()=>$('models').replaceChildren(...(catalog[f.manufacturer.value]||[]).map(m=>new Option(m,m)));
+f.manufacturer.onchange=()=>{f.model.value='';models()};
+fetch('/catalog').then(r=>r.json()).then(c=>{catalog=c;f.manufacturer.replaceChildren(...Object.keys(c).sort().map(m=>new Option(m,m)));models()})
+  .catch(()=>$('range').textContent="Aucun modèle chargé. Lancez l'entraînement puis rechargez la page.");
+fetch('/rates').then(r=>r.json()).then(r=>{rates=r;render()}).catch(render);
+
+f.onsubmit=async ev=>{
+  ev.preventDefault();
+  const d=Object.fromEntries(new FormData(f));
+  d.year=+d.year; d.odometer=Math.round(d.km/1.609344);
+  const label=`${d.manufacturer} ${d.model} ${d.year}, ${d.km} km`;
+  delete d.km;
+  try{
+    const r=await fetch('/predict',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(d)});
+    if(!r.ok) throw new Error();
+    const j=await r.json();
+    list=[{id:j.id,price:j.price_usd,err:j.typical_error_usd,label},...list].slice(0,5);
+    render();
+  }catch(e){$('range').textContent="Estimation impossible. Vérifiez les champs et que le serveur tourne."}
+};
+</script>
+</body>
+</html>
